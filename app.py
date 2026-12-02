@@ -1,5 +1,6 @@
-import re
+import gzip, html, json, re, time
 import datetime as dt
+import xml.etree.ElementTree as ET
 from urllib.parse import urlencode, quote
 
 import requests
@@ -8,10 +9,25 @@ import streamlit as st
 API = "https://api.upstox.com"
 SENSEX = "BSE_INDEX|SENSEX"
 VIX = "NSE_INDEX|India VIX"
+INSTR = "https://assets.upstox.com/market-quote/instruments/exchange/BSE.json.gz"
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 LABEL = {1: "Bullish", 0: "Neutral", -1: "Bearish"}
 
 st.set_page_config(page_title="Sensex mood board", page_icon="📈", layout="centered")
+st.markdown("""<style>
+.block-container{padding-top:1.2rem;padding-bottom:3rem;max-width:640px}
+h1{font-size:1.5rem!important;font-weight:700!important;padding:0 0 .4rem!important}
+h3{font-size:1.05rem!important;margin-top:.6rem!important}
+footer{visibility:hidden}
+.card{border:1px solid rgba(128,128,128,.3);border-radius:14px;padding:16px;background:rgba(128,128,128,.08);margin-bottom:12px}
+.v{font-size:1.9rem;font-weight:700;line-height:1.1}
+.sub{font-size:.82rem;opacity:.7}
+.track{position:relative;height:12px;border-radius:6px;margin:16px 0 6px;background:linear-gradient(90deg,#c0413a,rgba(128,128,128,.4) 50%,#1d8a5a)}
+.pin{position:absolute;top:-6px;width:6px;height:24px;border-radius:3px;background:currentColor;transform:translateX(-50%);transition:left .4s}
+.ends{display:flex;justify-content:space-between;font-size:.75rem;opacity:.7}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(128,128,128,.2)}
+.pill{color:#fff;border-radius:999px;padding:3px 11px;font-size:.8rem;font-weight:600;white-space:nowrap}
+</style>""", unsafe_allow_html=True)
 
 
 def secret(name, default=""):
@@ -21,34 +37,25 @@ def secret(name, default=""):
         return default
 
 
-KEY = secret("UPSTOX_API_KEY")
-SECRET = secret("UPSTOX_API_SECRET")
+KEY, SECRET = secret("UPSTOX_API_KEY"), secret("UPSTOX_API_SECRET")
 REDIRECT = secret("REDIRECT_URI", "https://127.0.0.1")
+CLAUDE_KEY = secret("ANTHROPIC_API_KEY")
 
 
 # ---------- login ----------
-def login_url():
-    q = {"client_id": KEY, "redirect_uri": REDIRECT, "response_type": "code"}
-    return f"{API}/v2/login/authorization/dialog?{urlencode(q)}"
-
-
 def exchange(code):
     r = requests.post(
         f"{API}/v2/login/authorization/token",
         headers={"accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
         data={"code": code, "client_id": KEY, "client_secret": SECRET,
-              "redirect_uri": REDIRECT, "grant_type": "authorization_code"},
-        timeout=15,
-    )
+              "redirect_uri": REDIRECT, "grant_type": "authorization_code"}, timeout=15)
     r.raise_for_status()
     return r.json()["access_token"]
 
 
 st.title("Sensex mood board")
-
 if "token" not in st.session_state:
     st.session_state.token = None
-
 code = st.query_params.get("code")
 if code and not st.session_state.token:
     try:
@@ -62,7 +69,8 @@ if not st.session_state.token:
         st.error("Add UPSTOX_API_KEY and UPSTOX_API_SECRET in this app's Secrets settings.")
         st.stop()
     st.write("Log in with Upstox to load live data. You need to do this once each day.")
-    st.link_button("Log in to Upstox", login_url())
+    q = urlencode({"client_id": KEY, "redirect_uri": REDIRECT, "response_type": "code"})
+    st.link_button("Log in to Upstox", f"{API}/v2/login/authorization/dialog?{q}")
     pasted = st.text_input("If you end up on an error page after logging in, paste its full web address here")
     if pasted:
         m = re.search(r"code=([^&\s]+)", pasted)
@@ -73,75 +81,108 @@ if not st.session_state.token:
                 st.session_state.token = exchange(m.group(1))
                 st.rerun()
             except Exception as e:
-                st.error(f"Login failed: {e}. Each code works once, so log in again to get a new one.")
+                st.error(f"Login failed: {e}. Each code works once, so log in again.")
     st.stop()
-
 TOKEN = st.session_state.token
 
 
 # ---------- data ----------
 @st.cache_data(ttl=20, show_spinner=False)
 def api_get(path, token, params=None):
-    r = requests.get(
-        API + path,
-        headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
-        params=params, timeout=15,
-    )
+    r = requests.get(API + path, headers={"Authorization": "Bearer " + token, "Accept": "application/json"},
+                     params=params, timeout=15)
     r.raise_for_status()
     return r.json().get("data")
 
 
 def candles(key, interval):
-    data = api_get(f"/v3/historical-candle/intraday/{quote(key, safe='')}/minutes/{interval}", TOKEN)
-    return (data or {}).get("candles", [])[::-1]  # oldest first
+    d = api_get(f"/v3/historical-candle/intraday/{quote(key, safe='')}/minutes/{interval}", TOKEN)
+    return (d or {}).get("candles", [])[::-1]
 
 
-def ema(vals, n):
-    k = 2 / (n + 1)
-    e = vals[0]
-    for v in vals[1:]:
-        e = v * k + e * (1 - k)
+def ema(v, n):
+    k, e = 2 / (n + 1), v[0]
+    for x in v[1:]:
+        e = x * k + e * (1 - k)
     return e
 
 
-def rsi(closes, n=14):
-    if len(closes) < n + 1:
+def rsi(c, n=14):
+    if len(c) < n + 1:
         return None
-    gains, losses = [], []
-    for a, b in zip(closes, closes[1:]):
-        d = b - a
-        gains.append(max(d, 0))
-        losses.append(max(-d, 0))
-    ag, al = sum(gains[:n]) / n, sum(losses[:n]) / n
-    for g, l in zip(gains[n:], losses[n:]):
-        ag, al = (ag * (n - 1) + g) / n, (al * (n - 1) + l) / n
+    g = [max(b - a, 0) for a, b in zip(c, c[1:])]
+    l = [max(a - b, 0) for a, b in zip(c, c[1:])]
+    ag, al = sum(g[:n]) / n, sum(l[:n]) / n
+    for x, y in zip(g[n:], l[n:]):
+        ag, al = (ag * (n - 1) + x) / n, (al * (n - 1) + y) / n
     return 100.0 if al == 0 else 100 - 100 / (1 + ag / al)
 
 
-def expiries():
-    data = api_get("/v2/option/contract", TOKEN, {"instrument_key": SENSEX}) or []
-    out = set()
-    for c in data:
-        e = c.get("expiry")
-        if isinstance(e, (int, float)):
-            e = dt.datetime.fromtimestamp(e / 1000, IST).strftime("%Y-%m-%d")
-        if e:
-            out.add(str(e)[:10])
-    today = dt.datetime.now(IST).date().isoformat()
-    return sorted(x for x in out if x >= today)
+def oi_of(row, side, f="oi"):
+    return ((row.get(side) or {}).get("market_data") or {}).get(f) or 0
 
 
-def oi_of(row, side):
-    return ((row.get(side) or {}).get("market_data") or {}).get("oi") or 0
+def contracts():
+    return api_get("/v2/option/contract", TOKEN, {"instrument_key": SENSEX}) or []
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def sensex_future():
+    rows = json.loads(gzip.decompress(requests.get(INSTR, timeout=60).content))
+    now = time.time() * 1000 - 86400000
+    f = [r for r in rows if r.get("instrument_type") == "FUT"
+         and (r.get("underlying_symbol") or r.get("name")) == "SENSEX" and (r.get("expiry") or 0) >= now]
+    f.sort(key=lambda r: r["expiry"])
+    return f[0]["instrument_key"] if f else None
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def moves(tickers):
+    import yfinance as yf
+    out = {}
+    for t in tickers:
+        h = yf.Ticker(t).history(period="5d")["Close"].dropna()
+        if len(h) >= 2:
+            out[t] = (h.iloc[-1] - h.iloc[-2]) / h.iloc[-2] * 100
+    return out
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def headlines():
+    r = requests.get("https://news.google.com/rss/search", timeout=15,
+                     params={"q": "Sensex OR Nifty when:1d", "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
+    return tuple(i.findtext("title") for i in ET.fromstring(r.content).iter("item"))[:15]
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def news_tone(heads, key):
+    r = requests.post("https://api.anthropic.com/v1/messages", timeout=30,
+                      headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                      json={"model": "claude-haiku-5-5", "max_tokens": 10, "messages": [{"role": "user", "content":
+                            "Headlines about the Indian stock market today:\n" + "\n".join(heads) +
+                            "\n\nOverall tone for Sensex direction. Reply with exactly one word: Bullish, Neutral or Bearish."}]})
+    r.raise_for_status()
+    t = r.json()["content"][0]["text"].lower()
+    return 1 if "bull" in t else -1 if "bear" in t else 0
 
 
 # ---------- sidebar ----------
+try:
+    cons = contracts()
+    today = dt.datetime.now(IST).date().isoformat()
+    exps = set()
+    for c in cons:
+        e = c.get("expiry")
+        if isinstance(e, (int, float)):
+            e = dt.datetime.fromtimestamp(e / 1000, IST).strftime("%Y-%m-%d")
+        if e and str(e)[:10] >= today:
+            exps.add(str(e)[:10])
+    exp_list = sorted(exps)
+    lot_default = int(next((c["lot_size"] for c in cons if c.get("lot_size")), 20))
+except Exception:
+    exp_list, lot_default = [], 20
 with st.sidebar:
     interval = st.selectbox("Candle size (minutes)", [1, 3, 5, 15], index=1)
-    try:
-        exp_list = expiries()
-    except Exception:
-        exp_list = []
     expiry = st.selectbox("Expiry", exp_list) if exp_list else st.text_input("Expiry (YYYY-MM-DD)")
     if st.button("Refresh now"):
         st.cache_data.clear()
@@ -149,119 +190,167 @@ with st.sidebar:
     if st.button("Log out"):
         st.session_state.token = None
         st.rerun()
+    st.caption("The board refreshes itself every 30 seconds.")
 
-# ---------- auto signals ----------
-auto = {}  # id -> (label, value or None, text)
+MANUAL = {"vwap": "Price vs VWAP", "fii": "FII cash flow", "gift": "GIFT Nifty",
+          "glob": "US and Asian markets", "macro": "Crude oil and USD/INR", "news": "News tone"}
+ORDER = ["vix", "vwap", "ema", "rsi", "pcr", "oi", "oib", "fii", "gift", "glob", "macro", "news"]
 
-try:
-    cs = candles(SENSEX, interval)
-    closes = [c[4] for c in cs]
-    if len(closes) >= 50:
-        e20, e50 = ema(closes, 20), ema(closes, 50)
-        v = 1 if e20 > e50 * 1.0002 else -1 if e20 < e50 * 0.9998 else 0
-        auto["ema"] = ("EMA 20 vs EMA 50", v, f"EMA20 {e20:,.0f}, EMA50 {e50:,.0f}")
-    else:
-        auto["ema"] = ("EMA 20 vs EMA 50", None, f"Needs 50 candles, have {len(closes)}")
-    r = rsi(closes)
-    if r is None:
-        auto["rsi"] = ("RSI (14)", None, "Not enough candles yet")
-    else:
-        auto["rsi"] = ("RSI (14)", 1 if r > 55 else -1 if r < 45 else 0, f"RSI {r:.1f}")
-except Exception as e:
-    auto["ema"] = ("EMA 20 vs EMA 50", None, f"Could not load: {e}")
-    auto["rsi"] = ("RSI (14)", None, "Could not load")
 
-try:
-    vc = candles(VIX, interval)
-    first, last = vc[0][1], vc[-1][4]
-    ch = (last - first) / first * 100
-    auto["vix"] = ("India VIX", -1 if ch > 1 else 1 if ch < -1 else 0, f"VIX {last:.2f}, {ch:+.1f}% since open")
-except Exception as e:
-    auto["vix"] = ("India VIX", None, f"Could not load: {e}")
+@st.fragment(run_every=30)
+def dash():
+    auto = {}
+    lv = {}
 
-spot = None
-try:
-    chain = api_get("/v2/option/chain", TOKEN, {"instrument_key": SENSEX, "expiry_date": expiry}) or []
-    spot = chain[0]["underlying_spot_price"]
-    tot_c = sum(oi_of(x, "call_options") for x in chain)
-    tot_p = sum(oi_of(x, "put_options") for x in chain)
-    pcr = tot_p / tot_c if tot_c else 0
-    auto["pcr"] = ("Put-call ratio", 1 if pcr > 1.2 else -1 if pcr < 0.8 else 0, f"PCR {pcr:.2f}")
-    below = [x for x in chain if x["strike_price"] <= spot] or chain
-    above = [x for x in chain if x["strike_price"] >= spot] or chain
-    pw = max(below, key=lambda x: oi_of(x, "put_options"))["strike_price"]
-    cw = max(above, key=lambda x: oi_of(x, "call_options"))["strike_price"]
-    dp, dc = max(spot - pw, 1), max(cw - spot, 1)
-    v = -1 if dc < dp * 0.5 else 1 if dp < dc * 0.5 else 0
-    auto["oi"] = ("Option chain open interest", v,
-                  f"Spot {spot:,.0f}. Biggest put OI (support) {pw:,.0f}, biggest call OI (resistance) {cw:,.0f}")
-except Exception as e:
-    auto["pcr"] = ("Put-call ratio", None, f"Could not load: {e}")
-    auto["oi"] = ("Option chain open interest", None, "Could not load")
+    def put(k, label, v, text):
+        auto[k] = (label, v, text)
 
-# ---------- display ----------
-meter = st.container()
-
-st.subheader("Live signals")
-total, count = 0, 0
-for k in ["vix", "ema", "rsi", "pcr", "oi"]:
-    label, v, text = auto[k]
-    if v is None:
-        st.markdown(f"**{label}**: not available. {text}")
-    else:
-        total += v
-        count += 1
-        st.markdown(f"**{label}**: {LABEL[v]}. {text}")
-
-st.subheader("Your reading")
-st.caption("Upstox does not give these, so set them yourself.")
-manual = [
-    ("vwap", "Price vs VWAP (index has no volume, so check futures or your chart)"),
-    ("fii", "FII cash flow"),
-    ("gift", "GIFT Nifty"),
-    ("glob", "US and Asian markets"),
-    ("macro", "Crude oil and USD/INR"),
-    ("news", "News tone"),
-]
-for k, label in manual:
-    pick = st.radio(label, ["Bearish", "Neutral", "Bullish"], index=1, horizontal=True, key=k)
-    total += {"Bearish": -1, "Neutral": 0, "Bullish": 1}[pick]
-    count += 1
-
-if total >= 6:
-    verdict, msg = "Strongly bullish", "Most signals agree on the upside. Wait for your entry level and set a stop first."
-elif total >= 3:
-    verdict, msg = "Leaning bullish", "More signals point up than down, but it is not unanimous. Size down."
-elif total <= -6:
-    verdict, msg = "Strongly bearish", "Most signals agree on the downside. Wait for your entry level and set a stop first."
-elif total <= -3:
-    verdict, msg = "Leaning bearish", "More signals point down than up, but it is not unanimous. Size down."
-else:
-    verdict, msg = "No clear edge", "Signals are mixed. Staying out, or trading very small, is a valid choice."
-
-with meter:
-    st.header(verdict)
-    st.progress(min(max((total + 11) / 22, 0.0), 1.0))
-    st.write(f"Score {total:+d} from {count} signals. {msg}")
-    st.caption(f"Updated {dt.datetime.now(IST):%H:%M:%S} IST")
-
-st.subheader("Position size")
-c1, c2 = st.columns(2)
-cap = c1.number_input("Capital (₹)", min_value=0.0, step=10000.0)
-risk = c2.number_input("Risk per trade (%)", min_value=0.0, value=1.0, step=0.5)
-entry = c1.number_input("Entry premium (₹)", min_value=0.0, step=1.0)
-stop = c2.number_input("Stop-loss premium (₹)", min_value=0.0, step=1.0)
-lot = c1.number_input("Lot size (check with your broker)", min_value=1, value=20, step=1)
-if cap > 0 and risk > 0 and entry > 0:
-    if stop >= entry:
-        st.warning("For a bought option, the stop-loss premium must be below your entry premium.")
-    else:
-        budget, per_lot = cap * risk / 100, (entry - stop) * lot
-        lots = int(budget // per_lot)
-        if lots >= 1:
-            st.success(f"Loss budget ₹{budget:,.0f}. Loss per lot at your stop ₹{per_lot:,.0f}. You can take {lots} lot(s).")
+    # index candles: EMA, RSI
+    try:
+        cl = [c[4] for c in candles(SENSEX, interval)]
+        if len(cl) >= 50:
+            a, b = ema(cl, 20), ema(cl, 50)
+            put("ema", "EMA 20 vs EMA 50", 1 if a > b * 1.0002 else -1 if a < b * 0.9998 else 0, f"EMA20 {a:,.0f}, EMA50 {b:,.0f}")
         else:
-            st.error("Even one lot risks more than your budget. Tighten the stop or skip this trade.")
+            put("ema", "EMA 20 vs EMA 50", None, f"Needs 50 candles, have {len(cl)}")
+        r = rsi(cl)
+        put("rsi", "RSI (14)", None if r is None else 1 if r > 55 else -1 if r < 45 else 0, "Not enough candles yet" if r is None else f"RSI {r:.1f}")
+    except Exception as e:
+        put("ema", "EMA 20 vs EMA 50", None, f"Could not load: {e}")
+        put("rsi", "RSI (14)", None, "Could not load")
+    # VIX
+    try:
+        vc = candles(VIX, interval)
+        ch = (vc[-1][4] - vc[0][1]) / vc[0][1] * 100
+        put("vix", "India VIX", -1 if ch > 1 else 1 if ch < -1 else 0, f"VIX {vc[-1][4]:.2f}, {ch:+.1f}% since open")
+    except Exception as e:
+        put("vix", "India VIX", None, f"Could not load: {e}")
+    # VWAP from futures
+    try:
+        fc = candles(sensex_future(), interval)
+        vol = sum(c[5] for c in fc)
+        vw = sum((c[2] + c[3] + c[4]) / 3 * c[5] for c in fc) / vol
+        d = (fc[-1][4] - vw) / vw * 100
+        put("vwap", "Price vs VWAP (futures)", 1 if d > 0.1 else -1 if d < -0.1 else 0, f"Futures {fc[-1][4]:,.0f}, VWAP {vw:,.0f}")
+    except Exception as e:
+        put("vwap", "Price vs VWAP", None, f"Could not load: {e}")
+    # option chain: PCR, walls, OI build-up, max pain
+    try:
+        ch_ = api_get("/v2/option/chain", TOKEN, {"instrument_key": SENSEX, "expiry_date": expiry}) or []
+        spot = ch_[0]["underlying_spot_price"]
+        tc, tp = (sum(oi_of(x, s) for x in ch_) for s in ("call_options", "put_options"))
+        pcr = tp / tc if tc else 0
+        put("pcr", "Put-call ratio", 1 if pcr > 1.2 else -1 if pcr < 0.8 else 0, f"PCR {pcr:.2f}")
+        lo = [x for x in ch_ if x["strike_price"] <= spot] or ch_
+        hi = [x for x in ch_ if x["strike_price"] >= spot] or ch_
+        pw = max(lo, key=lambda x: oi_of(x, "put_options"))["strike_price"]
+        cw = max(hi, key=lambda x: oi_of(x, "call_options"))["strike_price"]
+        dp, dc = max(spot - pw, 1), max(cw - spot, 1)
+        mp = min((x["strike_price"] for x in ch_), key=lambda k: sum(
+            oi_of(x, "call_options") * max(k - x["strike_price"], 0) + oi_of(x, "put_options") * max(x["strike_price"] - k, 0) for x in ch_))
+        lv.update(spot=spot, pw=pw, cw=cw, mp=mp)
+        put("oi", "Open interest walls", -1 if dc < dp * 0.5 else 1 if dp < dc * 0.5 else 0,
+            f"Spot {spot:,.0f}. Support {pw:,.0f}, resistance {cw:,.0f}, max pain {mp:,.0f}")
+        if any(oi_of(x, s, "prev_oi") for x in ch_ for s in ("call_options", "put_options")):
+            cc = sum(oi_of(x, "call_options") - oi_of(x, "call_options", "prev_oi") for x in ch_)
+            pc = sum(oi_of(x, "put_options") - oi_of(x, "put_options", "prev_oi") for x in ch_)
+            v = 1 if pc > 0 and pc > cc * 1.2 else -1 if cc > 0 and cc > pc * 1.2 else 0
+            put("oib", "Fresh OI build-up today", v, f"Put OI {pc:+,.0f}, call OI {cc:+,.0f} (put writing is bullish, call writing is bearish)")
+        else:
+            put("oib", "Fresh OI build-up today", None, "Previous OI not provided")
+    except Exception as e:
+        for k, l in (("pcr", "Put-call ratio"), ("oi", "Open interest walls"), ("oib", "Fresh OI build-up today")):
+            put(k, l, None, f"Could not load: {e}")
+    # global, macro
+    try:
+        m = moves(("ES=F", "^N225", "^HSI"))
+        a = sum(m.values()) / len(m)
+        put("glob", "US and Asian markets", 1 if a > 0.3 else -1 if a < -0.3 else 0, ", ".join(f"{k} {v:+.1f}%" for k, v in m.items()))
+        m = moves(("BZ=F", "INR=X"))
+        s = (-1 if m["BZ=F"] > 1 else 1 if m["BZ=F"] < -1 else 0) + (-1 if m["INR=X"] > 0.3 else 1 if m["INR=X"] < -0.3 else 0)
+        put("macro", "Crude oil and USD/INR", 1 if s > 0 else -1 if s < 0 else 0, f"Brent {m['BZ=F']:+.1f}%, USD/INR {m['INR=X']:+.1f}% (rupee weaker if up)")
+    except Exception as e:
+        put("glob", "US and Asian markets", None, f"Could not load: {e}")
+        put("macro", "Crude oil and USD/INR", None, "Could not load")
+    # news
+    if CLAUDE_KEY:
+        try:
+            put("news", "News tone", news_tone(headlines(), CLAUDE_KEY), "Scored by Claude from today's headlines")
+        except Exception as e:
+            put("news", "News tone", None, f"Could not load: {e}")
+    else:
+        put("news", "News tone", None, "Add ANTHROPIC_API_KEY in Secrets to score headlines automatically")
 
+    meter = st.container()
+    for col, (n, k) in zip(st.columns(4), [("Spot", "spot"), ("Support", "pw"), ("Resistance", "cw"), ("Max pain", "mp")]):
+        col.metric(n, f"{lv[k]:,.0f}" if k in lv else "n/a")
+
+    def row(label, text, v=None):
+        c = {1: "#1d8a5a", 0: "#a77d14", -1: "#c0413a"}.get(v, "#7a8588")
+        tag = LABEL[v] if v is not None else "No data"
+        st.markdown(f'<div class="row"><div><b>{html.escape(label)}</b><div class="sub">{html.escape(text)}</div></div>'
+                    f'<span class="pill" style="background:{c}">{tag}</span></div>', unsafe_allow_html=True)
+
+    total = count = 0
+    pending = []
+    st.subheader("Live readings")
+    for k in ORDER:
+        label, v, text = auto.get(k, (MANUAL.get(k, k), None, ""))
+        if v is not None:
+            row(label, text, v)
+            total += v
+            count += 1
+        elif k in MANUAL:
+            pending.append(k)
+        else:
+            row(label, text)
+    if pending:
+        st.subheader("Set these yourself")
+        for k in pending:
+            tip = auto[k][2] if k in auto and auto[k][2] else "No reliable free feed for this one."
+            pick = st.radio(MANUAL[k], ["Bearish", "Neutral", "Bullish"], index=1, horizontal=True, key=k, help=tip)
+            total += {"Bearish": -1, "Neutral": 0, "Bullish": 1}[pick]
+            count += 1
+
+    if total >= 6:
+        verdict, msg = "Strongly bullish", "Most signals agree on the upside. Wait for your entry level and set a stop first."
+    elif total >= 3:
+        verdict, msg = "Leaning bullish", "More signals point up than down, but it is not unanimous. Size down."
+    elif total <= -6:
+        verdict, msg = "Strongly bearish", "Most signals agree on the downside. Wait for your entry level and set a stop first."
+    elif total <= -3:
+        verdict, msg = "Leaning bearish", "More signals point down than up, but it is not unanimous. Size down."
+    else:
+        verdict, msg = "No clear edge", "Signals are mixed. Staying out, or trading very small, is a valid choice."
+    col = "#1d8a5a" if total >= 3 else "#c0413a" if total <= -3 else "#a77d14"
+    pos = (total + count) / (2 * count) * 100 if count else 50
+    with meter:
+        st.markdown(
+            f'<div class="card"><div class="v" style="color:{col}">{verdict}</div>'
+            f'<div class="sub">Score {total:+d} from {count} signals. Updated {dt.datetime.now(IST):%H:%M:%S} IST</div>'
+            f'<div class="track"><div class="pin" style="left:{pos}%"></div></div>'
+            f'<div class="ends"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div>'
+            f'<div class="sub" style="margin-top:10px">{msg}</div></div>', unsafe_allow_html=True)
+
+    with st.expander("Position size"):
+        c1, c2 = st.columns(2)
+        cap = c1.number_input("Capital (₹)", min_value=0.0, step=10000.0)
+        risk = c2.number_input("Risk per trade (%)", min_value=0.0, value=1.0, step=0.5)
+        entry = c1.number_input("Entry premium (₹)", min_value=0.0, step=1.0)
+        stop = c2.number_input("Stop-loss premium (₹)", min_value=0.0, step=1.0)
+        lot = c1.number_input("Lot size (from Upstox)", min_value=1, value=lot_default, step=1)
+        if cap > 0 and risk > 0 and entry > 0:
+            if stop >= entry:
+                st.warning("For a bought option, the stop-loss premium must be below your entry premium.")
+            else:
+                budget, per = cap * risk / 100, (entry - stop) * lot
+                n = int(budget // per)
+                if n >= 1:
+                    st.success(f"Loss budget ₹{budget:,.0f}. Loss per lot at your stop ₹{per:,.0f}. You can take {n} lot(s).")
+                else:
+                    st.error("Even one lot risks more than your budget. Tighten the stop or skip this trade.")
+
+
+dash()
 st.caption("This is a checklist for organising your own reading of the market, not a prediction or trading advice. "
            "Options are leveraged and most traders lose money. Practise on paper first.")
