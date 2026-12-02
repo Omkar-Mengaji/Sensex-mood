@@ -3,6 +3,8 @@ import datetime as dt
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode, quote
 
+import altair as alt
+import pandas as pd
 import requests
 import streamlit as st
 
@@ -166,6 +168,104 @@ def news_tone(heads, key):
     return 1 if "bull" in t else -1 if "bear" in t else 0
 
 
+def hist(key, unit, interval, days):
+    to = dt.datetime.now(IST).date()
+    d = api_get(f"/v3/historical-candle/{quote(key, safe='')}/{unit}/{interval}/{to}/{to - dt.timedelta(days=days)}", TOKEN)
+    return (d or {}).get("candles", [])[::-1]
+
+
+def merged(a, b):
+    m = {c[0]: c for c in a}
+    m.update({c[0]: c for c in b})
+    return [m[k] for k in sorted(m)]
+
+
+def swings(cs, w=4):
+    out = []
+    for i in range(w, len(cs) - w):
+        win = cs[i - w:i + w + 1]
+        if cs[i][2] == max(c[2] for c in win):
+            out.append(cs[i][2])
+        if cs[i][3] == min(c[3] for c in win):
+            out.append(cs[i][3])
+    return out
+
+
+def cluster(levels, tol):
+    groups = []
+    for x in sorted(levels):
+        if groups and x - groups[-1][-1] <= tol:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return [(sum(g) / len(g), len(g)) for g in groups]
+
+
+def order_blocks(cs):
+    if len(cs) < 20:
+        return []
+    tr = [max(c[2] - c[3], abs(c[2] - p[4]), abs(c[3] - p[4])) for p, c in zip(cs, cs[1:])]
+    atr = sum(tr[-14:]) / 14 * 1.2
+    out = []
+    for i in range(len(cs) - 3):
+        c, nx, later = cs[i], cs[i + 1:i + 3], cs[i + 3:]
+        if c[4] < c[1] and max(x[2] for x in nx) - c[2] >= atr and not any(x[4] < c[3] for x in later):
+            out.append(("Bullish order block", c[3], c[2]))
+        if c[4] > c[1] and c[3] - min(x[3] for x in nx) >= atr and not any(x[4] > c[2] for x in later):
+            out.append(("Bearish order block", c[3], c[2]))
+    return out[-12:]
+
+
+def profile(cs, bins=40):
+    lo, hi = min(c[3] for c in cs), max(c[2] for c in cs)
+    step = max((hi - lo) / bins, 1)
+    vol = {}
+    for c in cs:
+        a, b = int((c[3] - lo) // step), int((c[2] - lo) // step)
+        for k in range(a, b + 1):
+            vol[k] = vol.get(k, 0) + c[5] / (b - a + 1)
+    poc = max(vol, key=vol.get)
+    total, acc, l, r = sum(vol.values()), vol[poc], poc, poc
+    while acc < 0.7 * total:
+        up, dn = vol.get(r + 1, 0), vol.get(l - 1, 0)
+        if up == 0 and dn == 0:
+            break
+        if up >= dn:
+            r += 1
+            acc += up
+        else:
+            l -= 1
+            acc += dn
+    bars = [(lo + (k + 0.5) * step, vol[k]) for k in sorted(vol, reverse=True)]
+    return {"poc": lo + (poc + 0.5) * step, "vah": lo + (r + 1) * step, "val": lo + l * step}, bars
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def structure(token, fk):
+    o = {"errs": []}
+    try:
+        cs = merged(hist(SENSEX, "minutes", 15, 10), candles(SENSEX, 15))
+        o["swings"] = [(p, n) for p, n in cluster(swings(cs), cs[-1][4] * 0.0015) if n >= 2]
+        o["obs"] = order_blocks(cs)
+    except Exception as e:
+        o["errs"].append(f"Swing levels and order blocks could not load: {e}")
+    try:
+        today = dt.datetime.now(IST).date().isoformat()
+        c = [x for x in hist(SENSEX, "days", 1, 15) if x[0][:10] < today][-1]
+        h, l, cc = c[2], c[3], c[4]
+        pv = (h + l + cc) / 3
+        o["pivots"] = [("Previous day high", h), ("Previous day low", l), ("Previous day close", cc), ("Pivot", pv),
+                       ("Pivot R1", 2 * pv - l), ("Pivot S1", 2 * pv - h), ("Pivot R2", pv + h - l), ("Pivot S2", pv - (h - l))]
+    except Exception as e:
+        o["errs"].append(f"Previous day levels could not load: {e}")
+    if fk:
+        try:
+            o["vp"], o["bars"] = profile(merged(hist(fk, "minutes", 15, 10), candles(fk, 15)))
+        except Exception as e:
+            o["errs"].append(f"Volume profile could not load: {e}")
+    return o
+
+
 # ---------- sidebar ----------
 try:
     cons = contracts()
@@ -194,7 +294,7 @@ with st.sidebar:
 
 MANUAL = {"vwap": "Price vs VWAP", "fii": "FII cash flow", "gift": "GIFT Nifty",
           "glob": "US and Asian markets", "macro": "Crude oil and USD/INR", "news": "News tone"}
-ORDER = ["vix", "vwap", "ema", "rsi", "pcr", "oi", "oib", "fii", "gift", "glob", "macro", "news"]
+ORDER = ["vix", "vwap", "ema", "rsi", "pcr", "oi", "oib", "vp", "fii", "gift", "glob", "macro", "news"]
 
 
 @st.fragment(run_every=30)
@@ -206,6 +306,7 @@ def dash():
         auto[k] = (label, v, text)
 
     # index candles: EMA, RSI
+    cl = []
     try:
         cl = [c[4] for c in candles(SENSEX, interval)]
         if len(cl) >= 50:
@@ -249,6 +350,8 @@ def dash():
         mp = min((x["strike_price"] for x in ch_), key=lambda k: sum(
             oi_of(x, "call_options") * max(k - x["strike_price"], 0) + oi_of(x, "put_options") * max(x["strike_price"] - k, 0) for x in ch_))
         lv.update(spot=spot, pw=pw, cw=cw, mp=mp)
+        lv["oiwalls"] = ([("Call OI wall", x["strike_price"]) for x in sorted(hi, key=lambda x: oi_of(x, "call_options"), reverse=True)[:2]]
+                         + [("Put OI wall", x["strike_price"]) for x in sorted(lo, key=lambda x: oi_of(x, "put_options"), reverse=True)[:2]])
         put("oi", "Open interest walls", -1 if dc < dp * 0.5 else 1 if dp < dc * 0.5 else 0,
             f"Spot {spot:,.0f}. Support {pw:,.0f}, resistance {cw:,.0f}, max pain {mp:,.0f}")
         if any(oi_of(x, s, "prev_oi") for x in ch_ for s in ("call_options", "put_options")):
@@ -281,9 +384,54 @@ def dash():
     else:
         put("news", "News tone", None, "Add ANTHROPIC_API_KEY in Secrets to score headlines automatically")
 
+    try:
+        S = structure(TOKEN, sensex_future())
+    except Exception as e:
+        S = {"errs": [f"Levels could not load: {e}"]}
+    px = lv.get("spot") or (cl[-1] if cl else None)
+    vp = S.get("vp")
+    if vp and px:
+        v = 1 if px > vp["vah"] else -1 if px < vp["val"] else 0
+        where = "above" if v == 1 else "below" if v == -1 else "inside"
+        put("vp", "Volume profile", v, f"POC {vp['poc']:,.0f}, value area {vp['val']:,.0f} to {vp['vah']:,.0f}. Price is {where} it")
+    else:
+        put("vp", "Volume profile", None, "Not loaded")
     meter = st.container()
     for col, (n, k) in zip(st.columns(4), [("Spot", "spot"), ("Support", "pw"), ("Resistance", "cw"), ("Max pain", "mp")]):
         col.metric(n, f"{lv[k]:,.0f}" if k in lv else "n/a")
+
+    st.subheader("Key levels")
+    if px:
+        items = [(p, p, lab) for lab, p in S.get("pivots", [])]
+        items += [(p, p, f"Swing level, {n} touches") for p, n in S.get("swings", [])]
+        items += [(a, b, lab) for lab, a, b in S.get("obs", [])]
+        if vp:
+            items += [(vp["poc"], vp["poc"], "Volume POC"), (vp["vah"], vp["vah"], "Value area high"), (vp["val"], vp["val"], "Value area low")]
+        items += [(p, p, lab) for lab, p in lv.get("oiwalls", [])]
+        md = lambda it: (it[0] + it[1]) / 2
+        up = sorted([i for i in items if md(i) > px], key=md)[:6]
+        dn = sorted([i for i in items if md(i) <= px], key=md, reverse=True)[:6]
+
+        def lrow(it, color):
+            a, b, lab = it
+            rng = f"{a:,.0f}" if a == b else f"{a:,.0f} to {b:,.0f}"
+            return (f'<div class="row" style="border-left:4px solid {color};padding-left:10px"><b>{html.escape(lab)}</b>'
+                    f'<div style="text-align:right">{rng}<div class="sub">{(md(it) - px) / px * 100:+.2f}%</div></div></div>')
+        h_ = "".join(lrow(i, "#c0413a") for i in reversed(up))
+        h_ += f'<div class="row" style="background:rgba(128,128,128,.15);padding-left:10px"><b>Spot</b><b>{px:,.0f}</b></div>'
+        h_ += "".join(lrow(i, "#1d8a5a") for i in dn)
+        st.markdown(h_, unsafe_allow_html=True)
+    else:
+        st.caption("Key levels need the spot price, which has not loaded yet.")
+    for e in S.get("errs", []):
+        st.caption(e)
+    if S.get("bars"):
+        with st.expander("Volume profile, last 10 days of Sensex futures"):
+            df = pd.DataFrame({"price": [f"{p:,.0f}" for p, _ in S["bars"]], "volume": [v for _, v in S["bars"]]})
+            st.altair_chart(alt.Chart(df).mark_bar().encode(
+                x=alt.X("volume:Q", title=None, axis=None), y=alt.Y("price:O", sort=None, title=None)).properties(height=380),
+                use_container_width=True)
+            st.caption(f"Point of control {vp['poc']:,.0f}. About 70% of volume traded between {vp['val']:,.0f} and {vp['vah']:,.0f}.")
 
     def row(label, text, v=None):
         c = {1: "#1d8a5a", 0: "#a77d14", -1: "#c0413a"}.get(v, "#7a8588")
