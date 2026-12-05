@@ -17,18 +17,38 @@ LABEL = {1: "Bullish", 0: "Neutral", -1: "Bearish"}
 
 st.set_page_config(page_title="Sensex mood board", page_icon="📈", layout="centered")
 st.markdown("""<style>
-.block-container{padding-top:1.2rem;padding-bottom:3rem;max-width:640px}
-h1{font-size:1.5rem!important;font-weight:700!important;padding:0 0 .4rem!important}
-h3{font-size:1.05rem!important;margin-top:.6rem!important}
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Inter:wght@500;700;800&display=swap');
+:root{--bg:#0D1117;--panel:#151B24;--line:#252E3B;--text:#E8EDF3;--mut:#8A96A6;--up:#7ED6A8;--dn:#F29B9B;--mid:#EBCB7A;--acc:#8FB8FF}
+.stApp,[data-testid="stHeader"],[data-testid="stSidebar"]{background:var(--bg)!important}
+.stApp,.stApp h1,.stApp h2,.stApp h3,.stApp p,.stApp label,.stApp li,[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"] *,[data-testid="stRadio"] label *,[data-testid="stExpander"] summary *{color:var(--text)!important;font-family:Inter,system-ui,sans-serif}
+[data-testid="stCaptionContainer"] *{color:var(--mut)!important}
+.block-container{padding-top:1rem;padding-bottom:3rem;max-width:640px}
 footer{visibility:hidden}
-.card{border:1px solid rgba(128,128,128,.3);border-radius:14px;padding:16px;background:rgba(128,128,128,.08);margin-bottom:12px}
-.v{font-size:1.9rem;font-weight:700;line-height:1.1}
-.sub{font-size:.82rem;opacity:.7}
-.track{position:relative;height:12px;border-radius:6px;margin:16px 0 6px;background:linear-gradient(90deg,#c0413a,rgba(128,128,128,.4) 50%,#1d8a5a)}
-.pin{position:absolute;top:-6px;width:6px;height:24px;border-radius:3px;background:currentColor;transform:translateX(-50%);transition:left .4s}
-.ends{display:flex;justify-content:space-between;font-size:.75rem;opacity:.7}
-.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid rgba(128,128,128,.2)}
-.pill{color:#fff;border-radius:999px;padding:3px 11px;font-size:.8rem;font-weight:600;white-space:nowrap}
+.brand{font-weight:800;font-size:1.25rem;letter-spacing:.06em;margin:0 0 .6rem}.brand span{color:var(--acc)}
+.stApp h3{font-size:.78rem!important;font-weight:800!important;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)!important;border-bottom:1px solid var(--line);padding-bottom:6px!important;margin-top:1rem!important}
+input,[data-baseweb="select"]>div{background:var(--panel)!important;color:var(--text)!important;border-color:var(--line)!important}
+[data-testid="stNumberInput"] button,.stButton button,[data-testid="stLinkButton"] a{background:var(--panel)!important;color:var(--text)!important;border:1px solid var(--line)!important;font-weight:700}
+[data-testid="stExpander"]{border:1px solid var(--line)!important;border-radius:12px;background:var(--panel)}
+.hero{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.tick{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;font-family:'JetBrains Mono',ui-monospace,monospace;font-weight:700}
+.tick .sym{font-size:.8rem;letter-spacing:.14em;color:var(--mut)}.tick .px{font-size:1.35rem;font-weight:800}.tick .clk{margin-left:auto;font-size:.72rem;color:var(--mut)}
+.vrow{display:flex;justify-content:space-between;align-items:flex-end;margin-top:14px}
+.k{font-size:.68rem;font-weight:800;letter-spacing:.14em;color:var(--mut)}
+.v{font-size:1.7rem;font-weight:800;text-transform:uppercase;line-height:1.1;letter-spacing:.02em}
+.sc{font-family:'JetBrains Mono',monospace;font-size:2.6rem;font-weight:800;line-height:1}.sc small{font-size:.9rem;color:var(--mut);font-weight:700}
+.track{position:relative;height:10px;border-radius:5px;margin:18px 0 6px;background:linear-gradient(90deg,#F29B9B,#2B3544 50%,#7ED6A8)}
+.pin{position:absolute;top:-7px;width:6px;height:24px;border-radius:3px;background:#fff;transform:translateX(-50%);box-shadow:0 0 10px rgba(255,255,255,.5);transition:left .4s}
+.ends{display:flex;justify-content:space-between;font-size:.68rem;font-weight:800;letter-spacing:.12em;color:var(--mut)}
+.sub{font-size:.78rem;color:var(--mut);line-height:1.35}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:6px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 8px;text-align:center}
+.tile .n{font-family:'JetBrains Mono',monospace;font-weight:800;font-size:.98rem;margin-top:3px}
+@media(max-width:420px){.tiles{grid-template-columns:repeat(2,1fr)}}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:11px 12px;margin-bottom:6px;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.nm{font-weight:700;font-size:.92rem}
+.pill{font-size:.68rem;font-weight:800;letter-spacing:.1em;border:1px solid;border-radius:999px;padding:4px 10px;white-space:nowrap}
+.row.lv .pr{font-family:'JetBrains Mono',monospace;font-weight:800;font-size:1rem}
+.row.spot{border-color:var(--acc);background:rgba(143,184,255,.1)}.row.spot .pr{font-family:'JetBrains Mono',monospace;font-weight:800;font-size:1.05rem;color:var(--acc)}
 </style>""", unsafe_allow_html=True)
 
 
@@ -55,7 +75,7 @@ def exchange(code):
     return r.json()["access_token"]
 
 
-st.title("Sensex mood board")
+st.markdown('<div class="brand">SENSEX <span>MOOD BOARD</span></div>', unsafe_allow_html=True)
 if "token" not in st.session_state:
     st.session_state.token = None
 code = st.query_params.get("code")
@@ -397,8 +417,10 @@ def dash():
     else:
         put("vp", "Volume profile", None, "Not loaded")
     meter = st.container()
-    for col, (n, k) in zip(st.columns(4), [("Spot", "spot"), ("Support", "pw"), ("Resistance", "cw"), ("Max pain", "mp")]):
-        col.metric(n, f"{lv[k]:,.0f}" if k in lv else "n/a")
+    tiles = [("SPOT", "spot", "#E8EDF3"), ("SUPPORT", "pw", "#7ED6A8"), ("RESISTANCE", "cw", "#F29B9B"), ("MAX PAIN", "mp", "#EBCB7A")]
+    st.markdown('<div class="tiles">' + "".join(
+        f'<div class="tile"><div class="k">{n}</div><div class="n" style="color:{c}">{lv[k]:,.0f}</div></div>' if k in lv
+        else f'<div class="tile"><div class="k">{n}</div><div class="n">n/a</div></div>' for n, k, c in tiles) + '</div>', unsafe_allow_html=True)
 
     st.subheader("Key levels")
     if px:
@@ -415,11 +437,11 @@ def dash():
         def lrow(it, color):
             a, b, lab = it
             rng = f"{a:,.0f}" if a == b else f"{a:,.0f} to {b:,.0f}"
-            return (f'<div class="row" style="border-left:4px solid {color};padding-left:10px"><b>{html.escape(lab)}</b>'
-                    f'<div style="text-align:right">{rng}<div class="sub">{(md(it) - px) / px * 100:+.2f}%</div></div></div>')
-        h_ = "".join(lrow(i, "#c0413a") for i in reversed(up))
-        h_ += f'<div class="row" style="background:rgba(128,128,128,.15);padding-left:10px"><b>Spot</b><b>{px:,.0f}</b></div>'
-        h_ += "".join(lrow(i, "#1d8a5a") for i in dn)
+            return (f'<div class="row lv" style="border-left:3px solid {color}"><div class="nm">{html.escape(lab)}</div>'
+                    f'<div style="text-align:right"><div class="pr" style="color:{color}">{rng}</div><div class="sub">{(md(it) - px) / px * 100:+.2f}%</div></div></div>')
+        h_ = "".join(lrow(i, "#F29B9B") for i in reversed(up))
+        h_ += f'<div class="row spot"><div class="nm">SPOT</div><div class="pr">{px:,.0f}</div></div>'
+        h_ += "".join(lrow(i, "#7ED6A8") for i in dn)
         st.markdown(h_, unsafe_allow_html=True)
     else:
         st.caption("Key levels need the spot price, which has not loaded yet.")
@@ -428,16 +450,16 @@ def dash():
     if S.get("bars"):
         with st.expander("Volume profile, last 10 days of Sensex futures"):
             df = pd.DataFrame({"price": [f"{p:,.0f}" for p, _ in S["bars"]], "volume": [v for _, v in S["bars"]]})
-            st.altair_chart(alt.Chart(df).mark_bar().encode(
-                x=alt.X("volume:Q", title=None, axis=None), y=alt.Y("price:O", sort=None, title=None)).properties(height=380),
+            st.altair_chart(alt.Chart(df).mark_bar(color="#8FB8FF").encode(
+                x=alt.X("volume:Q", title=None, axis=None), y=alt.Y("price:O", sort=None, title=None, axis=alt.Axis(labelColor="#8A96A6", domain=False, ticks=False))).properties(height=380, background="transparent"),
                 use_container_width=True)
             st.caption(f"Point of control {vp['poc']:,.0f}. About 70% of volume traded between {vp['val']:,.0f} and {vp['vah']:,.0f}.")
 
     def row(label, text, v=None):
-        c = {1: "#1d8a5a", 0: "#a77d14", -1: "#c0413a"}.get(v, "#7a8588")
-        tag = LABEL[v] if v is not None else "No data"
-        st.markdown(f'<div class="row"><div><b>{html.escape(label)}</b><div class="sub">{html.escape(text)}</div></div>'
-                    f'<span class="pill" style="background:{c}">{tag}</span></div>', unsafe_allow_html=True)
+        c = {1: "#7ED6A8", 0: "#EBCB7A", -1: "#F29B9B"}.get(v, "#8A96A6")
+        tag = LABEL[v].upper() if v is not None else "NO DATA"
+        st.markdown(f'<div class="row"><div><div class="nm">{html.escape(label)}</div><div class="sub">{html.escape(text)}</div></div>'
+                    f'<span class="pill" style="color:{c};border-color:{c}66;background:{c}1F">{tag}</span></div>', unsafe_allow_html=True)
 
     total = count = 0
     pending = []
@@ -470,15 +492,24 @@ def dash():
         verdict, msg = "Leaning bearish", "More signals point down than up, but it is not unanimous. Size down."
     else:
         verdict, msg = "No clear edge", "Signals are mixed. Staying out, or trading very small, is a valid choice."
-    col = "#1d8a5a" if total >= 3 else "#c0413a" if total <= -3 else "#a77d14"
+    UP, DN, MID = "#7ED6A8", "#F29B9B", "#EBCB7A"
+    col = UP if total >= 3 else DN if total <= -3 else MID
     pos = (total + count) / (2 * count) * 100 if count else 50
+    pc = next((p for lab, p in S.get("pivots", []) if lab == "Previous day close"), None)
+    chg = ""
+    if px and pc:
+        d_ = px - pc
+        chg = f'<span style="color:{UP if d_ >= 0 else DN}">{"▲" if d_ >= 0 else "▼"} {abs(d_):,.0f} ({d_ / pc * 100:+.2f}%)</span>'
+    pxs = f"{px:,.0f}" if px else "n/a"
     with meter:
         st.markdown(
-            f'<div class="card"><div class="v" style="color:{col}">{verdict}</div>'
-            f'<div class="sub">Score {total:+d} from {count} signals. Updated {dt.datetime.now(IST):%H:%M:%S} IST</div>'
+            f'<div class="hero"><div class="tick"><span class="sym">SENSEX</span><span class="px">{pxs}</span>{chg}'
+            f'<span class="clk">{dt.datetime.now(IST):%H:%M:%S} IST</span></div>'
+            f'<div class="vrow"><div><div class="k">MARKET MOOD</div><div class="v" style="color:{col}">{verdict}</div></div>'
+            f'<div class="sc" style="color:{col}">{total:+d}<small>/{count}</small></div></div>'
             f'<div class="track"><div class="pin" style="left:{pos}%"></div></div>'
-            f'<div class="ends"><span>Bearish</span><span>Neutral</span><span>Bullish</span></div>'
-            f'<div class="sub" style="margin-top:10px">{msg}</div></div>', unsafe_allow_html=True)
+            f'<div class="ends"><span>BEARISH</span><span>NEUTRAL</span><span>BULLISH</span></div>'
+            f'<div class="sub" style="margin-top:12px">{msg}</div></div>', unsafe_allow_html=True)
 
     with st.expander("Position size"):
         c1, c2 = st.columns(2)
