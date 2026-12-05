@@ -1,4 +1,4 @@
-import gzip, html, json, re, time
+import gzip, html, json, os, re, time
 import datetime as dt
 import xml.etree.ElementTree as ET
 from urllib.parse import urlencode, quote
@@ -56,7 +56,7 @@ def secret(name, default=""):
     try:
         return str(st.secrets[name])
     except Exception:
-        return default
+        return os.environ.get(name, default)
 
 
 KEY, SECRET = secret("UPSTOX_API_KEY"), secret("UPSTOX_API_SECRET")
