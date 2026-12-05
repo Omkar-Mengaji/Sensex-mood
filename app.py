@@ -65,6 +65,16 @@ CLAUDE_KEY = secret("ANTHROPIC_API_KEY")
 
 
 # ---------- login ----------
+@st.cache_resource
+def token_store():
+    return {}
+
+
+def day_key():
+    # Upstox tokens expire around 3:30 am IST, so a "day" starts then
+    return (dt.datetime.now(IST) - dt.timedelta(hours=3, minutes=30)).date().isoformat()
+
+
 def exchange(code):
     r = requests.post(
         f"{API}/v2/login/authorization/token",
@@ -72,12 +82,15 @@ def exchange(code):
         data={"code": code, "client_id": KEY, "client_secret": SECRET,
               "redirect_uri": REDIRECT, "grant_type": "authorization_code"}, timeout=15)
     r.raise_for_status()
-    return r.json()["access_token"]
+    tok = r.json()["access_token"]
+    token_store().clear()
+    token_store()[day_key()] = tok
+    return tok
 
 
 st.markdown('<div class="brand">SENSEX <span>MOOD BOARD</span></div>', unsafe_allow_html=True)
-if "token" not in st.session_state:
-    st.session_state.token = None
+if not st.session_state.get("token"):
+    st.session_state.token = token_store().get(day_key())
 code = st.query_params.get("code")
 if code and not st.session_state.token:
     try:
@@ -308,6 +321,7 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
     if st.button("Log out"):
+        token_store().clear()
         st.session_state.token = None
         st.rerun()
     st.caption("The board refreshes itself every 30 seconds.")
