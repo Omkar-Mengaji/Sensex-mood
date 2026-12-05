@@ -20,7 +20,9 @@ st.markdown("""<style>
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=Inter:wght@500;700;800&display=swap');
 :root{--bg:#0D1117;--panel:#151B24;--line:#252E3B;--text:#E8EDF3;--mut:#8A96A6;--up:#7ED6A8;--dn:#F29B9B;--mid:#EBCB7A;--acc:#8FB8FF}
 .stApp,[data-testid="stHeader"],[data-testid="stSidebar"]{background:var(--bg)!important}
-.stApp,.stApp h1,.stApp h2,.stApp h3,.stApp p,.stApp label,.stApp li,[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"] *,[data-testid="stRadio"] label *,[data-testid="stExpander"] summary *{color:var(--text)!important;font-family:Inter,system-ui,sans-serif}
+.stApp,.stApp h1,.stApp h2,.stApp h3,.stApp p,.stApp label,.stApp li,[data-testid="stMarkdownContainer"],[data-testid="stWidgetLabel"] *,[data-testid="stRadio"] label *,[data-testid="stExpander"] summary *{color:var(--text)!important}
+.stApp{font-family:Inter,system-ui,sans-serif}
+[data-testid="stIconMaterial"],.material-icons,.material-symbols-rounded{font-family:"Material Symbols Rounded","Material Icons"!important}
 [data-testid="stCaptionContainer"] *{color:var(--mut)!important}
 .block-container{padding-top:1rem;padding-bottom:3rem;max-width:640px}
 footer{visibility:hidden}
